@@ -29,10 +29,13 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QInputDialog,
     QMessageBox,
@@ -370,6 +373,9 @@ class SigmaMD(QMainWindow):
         )
         self.create_action(
             file_menu, "&Open...", QKeySequence.StandardKey.Open, self.open_file
+        )
+        self.create_action(
+            file_menu, "Recent &Files...", None, self.show_recent_files
         )
         file_menu.addSeparator()
         self.create_action(
@@ -1122,6 +1128,59 @@ if (typeof renderMathInElement === "function") {
         if path:
             self.open_path(path)
 
+    def show_recent_files(self):
+        recent_files = self.settings.value("recent_files", [], type=list)
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Recent Files")
+        dialog.setMinimumSize(520, 320)
+
+        layout = QVBoxLayout(dialog)
+        file_list = QListWidget(dialog)
+        for file_path in recent_files:
+            path = Path(file_path)
+            item = f"{path.name} — {path.parent}"
+            list_item = QListWidgetItem(item)
+            list_item.setToolTip(str(path))
+            list_item.setData(Qt.ItemDataRole.UserRole, str(path))
+            file_list.addItem(list_item)
+        layout.addWidget(file_list)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Open
+            | QDialogButtonBox.StandardButton.Cancel,
+            parent=dialog,
+        )
+        open_button = buttons.button(QDialogButtonBox.StandardButton.Open)
+        open_button.setEnabled(file_list.count() > 0)
+        file_list.currentRowChanged.connect(
+            lambda row: open_button.setEnabled(row >= 0)
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        file_list.itemDoubleClicked.connect(lambda _item: dialog.accept())
+        layout.addWidget(buttons)
+
+        if file_list.count():
+            file_list.setCurrentRow(0)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        selected = file_list.currentItem()
+        if selected:
+            self.open_path(selected.data(Qt.ItemDataRole.UserRole))
+
+    def _remember_recent_file(self, path: Path):
+        recent_files = self.settings.value("recent_files", [], type=list)
+        path_string = str(path)
+        recent_files = [
+            str(recent_path)
+            for recent_path in recent_files
+            if Path(recent_path) != path
+        ]
+        self.settings.setValue(
+            "recent_files", [path_string, *recent_files][:10]
+        )
+
     def open_path(self, file_path: str | Path) -> bool:
         """Open a Markdown file supplied by the dialog or Windows file association."""
         path = Path(file_path).expanduser()
@@ -1144,6 +1203,7 @@ if (typeof renderMathInElement === "function") {
             return False
 
         self.current_path = path.resolve()
+        self._remember_recent_file(self.current_path)
         self._loading_file = True
         self.editor.setPlainText(content)
         self.editor.document().setModified(False)
