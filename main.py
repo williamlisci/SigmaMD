@@ -120,6 +120,8 @@ class SigmaMD(QMainWindow):
         self._preview_generation = 0
         self._preview_rendering = False
         self._pending_preview_render: tuple[int, str] | None = None
+        self._pending_preview_selection = ""
+        self._preview_selection_active = False
         self._preview_pool = QThreadPool(self)
         self._syncing_editor_scroll = False
         self._editor_scroll_generation = 0
@@ -201,9 +203,15 @@ class SigmaMD(QMainWindow):
         self.statusBar().showMessage("Sẵn sàng")
 
         self.editor.textChanged.connect(self.schedule_preview)
+        self._preview_selection_timer = QTimer(self)
+        self._preview_selection_timer.setSingleShot(True)
+        self._preview_selection_timer.setInterval(80)
+        self._preview_selection_timer.timeout.connect(
+            self._apply_preview_selection
+        )
         self.preview_timer = QTimer(self)
         self.preview_timer.setSingleShot(True)
-        self.preview_timer.setInterval(200)
+        self.preview_timer.setInterval(300)
         self.preview_timer.timeout.connect(self.update_preview)
         self.autosave_timer = QTimer(self)
         self.autosave_timer.setSingleShot(True)
@@ -334,14 +342,35 @@ class SigmaMD(QMainWindow):
         self.editor.setFocus()
 
     def sync_preview_selection(self, selected_text: str | None = None):
-        if not self._preview_ready:
+        if not self._preview_ready or not self.preview_visible:
             return
         if selected_text is None:
             selected_text = self.editor.textCursor().selectedText()
         selected_text = selected_text.replace("\u2029", "\n")
+        self._pending_preview_selection = selected_text
+        if not selected_text:
+            self._preview_selection_timer.stop()
+            if self._preview_selection_active:
+                self._preview_selection_active = False
+                self.preview.page().runJavaScript(
+                    "window.syncEditorSelection && "
+                    "window.syncEditorSelection(\"\");"
+                )
+            return
+        self._preview_selection_timer.start()
+
+    def _apply_preview_selection(self):
+        if (
+            not self._preview_ready
+            or not self.preview_visible
+            or not self._pending_preview_selection
+        ):
+            return
+        self._preview_selection_active = True
         self.preview.page().runJavaScript(
             "window.syncEditorSelection && "
-            f"window.syncEditorSelection({json.dumps(selected_text)});"
+            "window.syncEditorSelection("
+            f"{json.dumps(self._pending_preview_selection)});"
         )
 
     def format_selection_as_link(self):
@@ -474,6 +503,12 @@ class SigmaMD(QMainWindow):
         self.preview_visible = visible
         self.preview.setVisible(visible)
         self.settings.setValue("preview_visible", visible)
+        if visible:
+            self.update_preview()
+        else:
+            self.preview_timer.stop()
+            self._preview_generation += 1
+            self._pending_preview_render = None
 
     def open_author_page(self):
         QMessageBox.information(
@@ -705,8 +740,14 @@ class SigmaMD(QMainWindow):
             self.autosave_timer.start()
 
     def schedule_preview(self):
-        if not self._loading_file:
-            self.preview_timer.start()
+        if self._loading_file:
+            return
+        if not self.preview_visible:
+            self.preview_timer.stop()
+            self._preview_generation += 1
+            self._pending_preview_render = None
+            return
+        self.preview_timer.start()
 
     def set_autosave_enabled(self, enabled: bool):
         self.autosave_enabled = enabled
@@ -728,6 +769,8 @@ class SigmaMD(QMainWindow):
         self.save_file(is_autosave=True)
 
     def update_preview(self):
+        if not self.preview_visible:
+            return
         source = self.editor.toPlainText()
         self._preview_generation += 1
         request = (self._preview_generation, source)
@@ -745,7 +788,7 @@ class SigmaMD(QMainWindow):
 
     def _on_markdown_rendered(self, generation: int, body: str):
         self._preview_rendering = False
-        if generation == self._preview_generation:
+        if generation == self._preview_generation and self.preview_visible:
             self._pending_preview_body = body
             self._display_preview(body)
         self._start_pending_preview_render()
@@ -995,12 +1038,20 @@ if (typeof renderMathInElement === "function") {
             return
 
         self._preview_ready = True
+        if not self.preview_visible:
+            return
         base_dir = self.current_path.parent if self.current_path else Path.cwd()
         base_url = QUrl.fromLocalFile(str(base_dir.resolve()) + "/").toString()
         self._apply_preview_body(self._pending_preview_body or "", base_url)
         self.sync_preview_scroll(self.editor.verticalScrollBar().value())
 
     def _apply_preview_body(self, body: str, base_url: str):
+        selected_text = self.editor.textCursor().selectedText().replace(
+            "\u2029", "\n"
+        )
+        self._preview_selection_timer.stop()
+        self._pending_preview_selection = selected_text
+        self._preview_selection_active = bool(selected_text)
         script = f"""(() => {{
     const main = document.querySelector("main");
     const base = document.querySelector("base");
@@ -1027,7 +1078,7 @@ if (typeof renderMathInElement === "function") {
     }}
     if (window.syncEditorSelection) {{
         window.syncEditorSelection(
-            {json.dumps(self.editor.textCursor().selectedText().replace(chr(0x2029), chr(10)))}
+            {json.dumps(selected_text)}
         );
     }}
     window.scrollTo(0, scrollY);
