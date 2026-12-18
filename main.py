@@ -747,6 +747,9 @@ class SigmaMD(QMainWindow):
             self._preview_generation += 1
             self._pending_preview_render = None
             return
+        if not self.editor.toPlainText().strip():
+            self._clear_preview()
+            return
         self.preview_timer.start()
 
     def set_autosave_enabled(self, enabled: bool):
@@ -772,12 +775,22 @@ class SigmaMD(QMainWindow):
         if not self.preview_visible:
             return
         source = self.editor.toPlainText()
+        if not source.strip():
+            self._clear_preview()
+            return
         self._preview_generation += 1
         request = (self._preview_generation, source)
         if self._preview_rendering:
             self._pending_preview_render = request
             return
         self._start_markdown_render(*request)
+
+    def _clear_preview(self):
+        self.preview_timer.stop()
+        self._preview_generation += 1
+        self._pending_preview_render = None
+        self._pending_preview_body = ""
+        self._display_preview("")
 
     def _start_markdown_render(self, generation: int, source: str):
         self._preview_rendering = True
